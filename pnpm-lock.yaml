@@ -12,8 +12,8 @@ importers:
         specifier: ^2.1.1
         version: 2.1.1
       katex:
-        specifier: ^0.18.9
-        version: 0.18.9
+        specifier: 0.16.47
+        version: 0.16.47
       lucide-react:
         specifier: ^1.48.0
         version: 1.48.0(react@19.2.8)

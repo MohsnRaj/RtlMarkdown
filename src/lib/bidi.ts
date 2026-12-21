@@ -498,6 +498,208 @@ export function normalizeMathDelimiters(content: string): string {
 }
 
 /**
+ * Text-mode LaTeX commands whose RTL contents lack font metrics in KaTeX.
+ */
+const RTL_MATH_TEXT_COMMANDS = new Set([
+  'text',
+  'textrm',
+  'textsf',
+  'texttt',
+  'textbf',
+  'textit',
+  'textup',
+  'textnormal',
+  'textmd',
+  'hbox',
+]);
+
+/**
+ * Finds the matching closing brace index for an opening `{` at `openIdx`,
+ * respecting nested braces and backslash-escaped characters.
+ */
+function findMatchingBrace(source: string, openIdx: number): number {
+  let depth = 0;
+  for (let i = openIdx; i < source.length; i++) {
+    const ch = source[i];
+    if (ch === '\\') {
+      i++;
+      continue;
+    }
+    if (ch === '{') {
+      depth++;
+    } else if (ch === '}') {
+      depth--;
+      if (depth === 0) return i;
+    }
+  }
+  return -1;
+}
+
+/**
+ * Injects zero-width vertical phantom struts (`\vphantom{(}`) alongside text-mode
+ * LaTeX commands that contain RTL characters.
+ *
+ * KaTeX has no built-in font metrics for Arabic/Persian Unicode blocks, so it
+ * computes height = 0 and depth = 0 for those glyphs and collapses underbraces,
+ * overbraces, limits, and fraction padding straight through the text.
+ * Appending `\vphantom{(}` (height 0.75em, depth 0.25em in KaTeX Main-Regular)
+ * restores proportional vertical metrics at every math size while preserving
+ * cursive shaping and horizontal width.
+ */
+export function addRtlMathStruts(tex: string): string {
+  if (!tex || !hasRtlCharacters(tex)) return tex;
+
+  let result = '';
+  let i = 0;
+  const len = tex.length;
+
+  while (i < len) {
+    if (tex[i] === '\\') {
+      if (i + 1 >= len) {
+        result += tex[i];
+        break;
+      }
+      if (tex[i + 1] === '\\') {
+        result += '\\\\';
+        i += 2;
+        continue;
+      }
+
+      if (/[A-Za-z]/.test(tex[i + 1])) {
+        let cmdEnd = i + 1;
+        while (cmdEnd < len && /[A-Za-z]/.test(tex[cmdEnd])) {
+          cmdEnd++;
+        }
+        const cmdName = tex.slice(i + 1, cmdEnd);
+
+        if (RTL_MATH_TEXT_COMMANDS.has(cmdName)) {
+          let openIdx = cmdEnd;
+          while (openIdx < len && (tex[openIdx] === ' ' || tex[openIdx] === '\t')) {
+            openIdx++;
+          }
+          if (tex[openIdx] === '{') {
+            const closeIdx = findMatchingBrace(tex, openIdx);
+            if (closeIdx !== -1) {
+              const commandExpr = tex.slice(i, closeIdx + 1);
+              const inner = tex.slice(openIdx + 1, closeIdx);
+              const trailing = tex.slice(closeIdx + 1);
+              const alreadyStrutted = /^\s*\\vphantom\{\(/.test(trailing);
+
+              if (hasRtlCharacters(inner) && !alreadyStrutted) {
+                result += `{${commandExpr}\\vphantom{(}}`;
+              } else {
+                result += commandExpr;
+              }
+              i = closeIdx + 1;
+              continue;
+            }
+          }
+        }
+
+        result += tex.slice(i, cmdEnd);
+        i = cmdEnd;
+        continue;
+      }
+
+      result += tex.slice(i, i + 2);
+      i += 2;
+      continue;
+    }
+
+    result += tex[i];
+    i++;
+  }
+
+  return result;
+}
+
+export interface RehypeKatexRtlOptions {
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  rehypeKatex: (options?: any) => (tree: any, file: any) => any;
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  katexOptions?: Record<string, any>;
+}
+
+/**
+ * Checks whether a HAST element's className includes any of the provided classes.
+ */
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+function hasAnyClass(node: any, targets: string[]): boolean {
+  const className = node?.properties?.className;
+  if (typeof className === 'string') {
+    const parts = className.split(/\s+/);
+    return targets.some((t) => parts.includes(t));
+  }
+  if (Array.isArray(className)) {
+    return targets.some((t) => className.includes(t));
+  }
+  return false;
+}
+
+/**
+ * Rehype plugin wrapper around `rehype-katex` that supplies vertical phantom
+ * struts for RTL text inside math during layout, then restores the exact
+ * unmodified TeX source inside MathML `<annotation encoding="application/x-tex">`.
+ */
+export function rehypeKatexRtl(options: RehypeKatexRtlOptions) {
+  const { rehypeKatex, katexOptions } = options;
+  const runKatex = rehypeKatex(katexOptions);
+
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  return (tree: any, file: any) => {
+    const originals = new Map<string, string>();
+
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    function injectStruts(node: any) {
+      if (!node || !Array.isArray(node.children)) return;
+      if (
+        node.type === 'element' &&
+        node.tagName === 'code' &&
+        hasAnyClass(node, ['language-math', 'math-display', 'math-inline'])
+      ) {
+        const rawTex = getNodeText(node);
+        const layoutTex = addRtlMathStruts(rawTex);
+        if (layoutTex !== rawTex) {
+          originals.set(layoutTex, rawTex);
+          node.children = [{ type: 'text', value: layoutTex }];
+        }
+        return;
+      }
+      for (const child of node.children) {
+        injectStruts(child);
+      }
+    }
+
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    function restoreAnnotations(node: any) {
+      if (!node || !Array.isArray(node.children)) return;
+      if (
+        node.type === 'element' &&
+        node.tagName === 'annotation' &&
+        node.properties?.encoding === 'application/x-tex' &&
+        node.children.length === 1 &&
+        node.children[0].type === 'text'
+      ) {
+        const original = originals.get(node.children[0].value);
+        if (original !== undefined) {
+          node.children[0].value = original;
+        }
+        return;
+      }
+      for (const child of node.children) {
+        restoreAnnotations(child);
+      }
+    }
+
+    injectStruts(tree);
+    runKatex(tree, file);
+    if (originals.size > 0) {
+      restoreAnnotations(tree);
+    }
+  };
+}
+
+/**
  * Checks if a HAST element should be excluded from BiDi transformations.
  */
 // eslint-disable-next-line @typescript-eslint/no-explicit-any

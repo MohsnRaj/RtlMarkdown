@@ -18,6 +18,8 @@ import {
   isLtrBlock,
   tokenizeBiDiText,
   normalizeMathDelimiters,
+  addRtlMathStruts,
+  rehypeKatexRtl,
   rehypeBidi,
 } from './dist/bidi.js';
 
@@ -38,11 +40,14 @@ function renderMarkdown(content, direction = 'rtl') {
             rehypeRaw,
             [rehypeBidi, { baseDirection: direction }],
             [
-              rehypeKatex,
+              rehypeKatexRtl,
               {
-                output: 'htmlAndMathml',
-                strict: false,
-                throwOnError: false,
+                rehypeKatex,
+                katexOptions: {
+                  output: 'htmlAndMathml',
+                  strict: false,
+                  throwOnError: false,
+                },
               },
             ],
           ],
@@ -884,6 +889,115 @@ x_t + h_{t-1} \\rightarrow \\text{prediction}
 
     // Verify boxed equations render properly
     assert.match(html, /boxed/);
+  });
+});
+
+describe('RTL KaTeX Vertical Metrics Tests', () => {
+  it('adds vertical phantom struts only to text-mode commands containing RTL text', () => {
+    assert.equal(
+      addRtlMathStruts('\\underbrace{a}_{\\text{پاداش تحویل به‌موقع}}'),
+      '\\underbrace{a}_{{\\text{پاداش تحویل به‌موقع}\\vphantom{(}}}'
+    );
+    assert.equal(addRtlMathStruts('\\lambda_f^{\\text{frz}}'), '\\lambda_f^{\\text{frz}}');
+    assert.equal(
+      addRtlMathStruts('{\\text{پاداش}\\vphantom{(}}'),
+      '{\\text{پاداش}\\vphantom{(}}'
+    );
+    assert.equal(
+      addRtlMathStruts('\\textbf{\\text{پاداش}}'),
+      '{\\textbf{\\text{پاداش}}\\vphantom{(}}'
+    );
+    assert.equal(
+      addRtlMathStruts('\\frac{\\text{صورت}}{\\text{مخرج}}'),
+      '\\frac{{\\text{صورت}\\vphantom{(}}}{{\\text{مخرج}\\vphantom{(}}}'
+    );
+    assert.equal(
+      addRtlMathStruts('\\text{پاداش {بزرگ}}'),
+      '{\\text{پاداش {بزرگ}}\\vphantom{(}}'
+    );
+    // Double backslash line break before literal text should not match \text
+    assert.equal(
+      addRtlMathStruts('\\\\text{پاداش}'),
+      '\\\\text{پاداش}'
+    );
+    // Idempotency
+    const wrapped = addRtlMathStruts('\\underbrace{\\tau_0}_{\\text{پاداش}}');
+    assert.equal(addRtlMathStruts(wrapped), wrapped);
+  });
+
+  it('gives Persian underbrace labels proper clearance below braces while preserving exact TeX annotations', () => {
+    const formula = 'dY(t) = \\underbrace{\\tau_0 \\, dN_+(t)}_{\\text{پاداش تحویل به‌موقع}} \\;-\\; \\underbrace{\\lambda_f^{\\text{frz}} \\frac{dM(t) - \\hat{d}_C^{\\text{frz}} dC(t)}{a_*^{\\text{frz}}}}_{\\text{جریمه نسبت شکست مهلت}} \\;-\\; \\underbrace{\\lambda_s^{\\text{frz}} \\, dS_s(t)}_{\\text{جریمه سکوت طولانی}}';
+    const md = `$$\n${formula}\n$$`;
+    const html = renderMarkdown(md);
+
+    assert.equal((html.match(/class="katex-display"/g) || []).length, 1);
+    assert.doesNotMatch(html, /katex-error/);
+
+    // Original TeX annotation must remain unmodified (no injected \vphantom)
+    const expectedAnnotation = renderToStaticMarkup(
+      React.createElement('annotation', { encoding: 'application/x-tex' }, formula)
+    );
+    assert.ok(html.includes(expectedAnnotation));
+
+    // Verify all three underbrace labels sit with full clearance (~0.725em below brace tip,
+    // matching ASCII height=0.75em*0.7 + 0.2em gap) instead of collapsing by ~0.525em.
+    const bracePositions = [...html.matchAll(/class="svg-align" style="top:(-?[0-9.]+)em;?"/g)].map((m) => Number(m[1]));
+    assert.equal(bracePositions.length, 3);
+
+    // Match each underbrace label row (pstrut may exceed 3em for tall fractions)
+    const labelRows = [...html.matchAll(/<span style="top:(-?[0-9.]+)em;?"><span class="pstrut" style="height:([0-9.]+)em;?"><\/span><span class="(?:katex-)?sizing reset-size6 size3 mtight">(?:<span class="[^"]*">)+[^<]*(?:پاداش|جریمه)/g)].map((m) => ({ top: Number(m[1]), pstrut: Number(m[2]) }));
+    assert.equal(labelRows.length, 3);
+
+    for (let idx = 0; idx < 3; idx++) {
+      // Gap between brace bottom and label baseline equals labelTop - braceTop (~0.725em:
+      // 0.75em * 0.7 script scaling + 0.2em KaTeX bigOpSpacing)
+      const gap = labelRows[idx].top - bracePositions[idx];
+      assert.ok(gap >= 0.7 && gap <= 0.76, `Term ${idx + 1} gap ${gap.toFixed(4)}em should be ~0.725em`);
+    }
+  });
+
+  it('gives Persian overbrace, fraction, and summation labels non-zero vertical metrics', () => {
+    const formula = '\\overbrace{x_1 + x_2}^{\\text{جمع گچپژ}} + \\frac{\\text{صورت}}{\\text{مخرج}} + \\sum_{\\text{همه}}^{\\text{پایان}} z_i';
+    const html = renderMarkdown(`$$\n${formula}\n$$`);
+
+    assert.equal((html.match(/class="katex-display"/g) || []).length, 1);
+    assert.doesNotMatch(html, /katex-error/);
+
+    const expectedAnnotation = renderToStaticMarkup(
+      React.createElement('annotation', { encoding: 'application/x-tex' }, formula)
+    );
+    assert.ok(html.includes(expectedAnnotation));
+    assert.ok(html.includes('جمع'));
+    assert.ok(html.includes('صورت'));
+    assert.ok(html.includes('مخرج'));
+    assert.ok(html.includes('پایان'));
+    assert.ok(html.includes('همه'));
+
+    // Every base strut must include full vertical height and depth for Persian ascenders/descenders
+    const struts = [...html.matchAll(/class="(?:katex-)?strut" style="height:([0-9.]+)em;vertical-align:-([0-9.]+)em;?"/g)]
+      .map((m) => ({ height: Number(m[1]), depth: Number(m[2]) }));
+    assert.equal(struts.length, 3);
+    assert.ok(struts[0].height >= 2.2, `Overbrace height ${struts[0].height}em should be >= 2.2em`);
+    assert.ok(struts[1].height >= 2.3 && struts[1].depth >= 0.9, `Fraction strut ${struts[1].height}em / -${struts[1].depth}em too short`);
+    assert.ok(struts[2].height >= 3.4 && struts[2].depth >= 1.4, `Sum strut ${struts[2].height}em / -${struts[2].depth}em too short`);
+  });
+
+  it('renders the full mixed Persian/math section with underbraces and inline equations cleanly', () => {
+    const md = `### ۱. بخش IV-B: این ۸۸ وزن هر ۱۰۰ میلی‌ثانیه چطور آپدیت می‌شن؟
+
+تصور کن هر ایستگاه پایه یک **حسابدار خصوصی** داره که در بازه‌های زمانی تصادفی (با توزیع نمایی و میانگین $L = 100\\text{ ms}$) درِ دفترش رو می‌بنده، سود و زیان اون بازه رو حساب می‌کنه و وزن‌ها رو یه قدم کوچیک اصلاح می‌کنه.
+
+$$dY(t) = \\underbrace{\\tau_0 \\, dN_+(t)}_{\\text{پاداش تحویل به‌موقع}} \\;-\\; \\underbrace{\\lambda_f^{\\text{frz}} \\frac{dM(t) - \\hat{d}_C^{\\text{frz}} dC(t)}{a_*^{\\text{frz}}}}_{\\text{جریمه نسبت شکست مهلت}} \\;-\\; \\underbrace{\\lambda_s^{\\text{frz}} \\, dS_s(t)}_{\\text{جریمه سکوت طولانی}}$$
+
+$$dS_s(t) = (\\mathbf{1}_{\\{\\text{age}(t) > \\Theta_{\\text{sil}}\\}} - \\delta_s)\\,\\mathbf{1}_{\\{\\text{backlog}(t) > 0\\}}\\,dt$$
+
+> **یک نکته خیلی قشنگ برای دفاع (هم‌واحدی کامل معادله ۳):** اگه استاد پرسید «چرا جمله اول در $\\tau_0$ ضرب شده؟»، جوابش خیلی کلاس‌بالاست.`;
+
+    const html = renderMarkdown(md);
+    assert.equal((html.match(/class="katex-display"/g) || []).length, 2);
+    assert.doesNotMatch(html, /katex-error/);
+    assert.match(html, /<h3[^>]*dir="rtl"/);
+    assert.match(html, /<blockquote[^>]*dir="rtl"/);
   });
 });
 

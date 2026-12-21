@@ -6,7 +6,7 @@ import remarkGfm from 'remark-gfm';
 import remarkMath from 'remark-math';
 import rehypeKatex from 'rehype-katex';
 import rehypeRaw from 'rehype-raw';
-import rehypeBidi, { normalizeMathDelimiters } from '@/lib/bidi';
+import rehypeBidi, { normalizeMathDelimiters, rehypeKatexRtl } from '@/lib/bidi';
 import MermaidChart from './MermaidChart';
 import { Check, Copy } from 'lucide-react';
 
@@ -73,11 +73,14 @@ export default function RtlMarkdown({
           rehypeRaw,
           [rehypeBidi, { baseDirection: direction }],
           [
-            rehypeKatex,
+            rehypeKatexRtl,
             {
-              output: 'htmlAndMathml',
-              strict: false,
-              throwOnError: false,
+              rehypeKatex,
+              katexOptions: {
+                output: 'htmlAndMathml',
+                strict: false,
+                throwOnError: false,
+              },
             },
           ],
         ]}

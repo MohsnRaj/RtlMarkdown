@@ -56,11 +56,19 @@ body {
   text-align: center;
 }
 
-/* Enhanced typography and isolation for Persian / Arabic text inside KaTeX */
+/* Enhanced typography and isolation for Persian / Arabic text inside KaTeX.
+   Keep KaTeX_Main first so Latin terms (\text{frz}, \text{ms}, \text{EMA}) match
+   math metrics while Persian/Arabic glyphs fall back to Vazirmatn. */
 .katex .text,
 .katex .text .mord {
-  font-family: var(--font-sans), 'Vazirmatn', system-ui, sans-serif !important;
+  font-family: KaTeX_Main, var(--font-sans), 'Vazirmatn', system-ui, sans-serif !important;
   unicode-bidi: isolate;
+}
+
+/* Prevent hidden RTL vertical-metric phantom struts from being selectable */
+.katex .rlap [style*="color:transparent"] {
+  user-select: none;
+  -webkit-user-select: none;
 }
 
 /* KaTeX \boxed & \fbox border fix:
