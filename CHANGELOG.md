@@ -3,6 +3,10 @@
 All notable changes to **RTL Markdown Studio** will be documented in this file.
 This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [v1.5.1] - 2026-12-21
+
+- Release v1.5.1
+
 ## [v1.5.0] - 2026-11-07
 
 ### 🚀 Features
